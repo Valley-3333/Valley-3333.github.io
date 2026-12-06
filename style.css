@@ -549,6 +549,22 @@ header {
 }
 .gallery-open-comments:hover { background: #eaf0f7; }
 .gallery-open-comments i { margin-right: 6px; }
+.gallery-all-comments { margin-top: 36px; text-align: center; }
+.gallery-all-comments .gallery-comment-button { padding: 12px 24px; }
+.gallery-card { scroll-margin-top: 24px; }
+.gallery-card:target,
+.gallery-card:focus-visible { outline: 3px solid var(--accent-color); outline-offset: 4px; }
+.gallery-comment-image-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    max-width: 100%;
+    margin-bottom: 8px;
+    color: var(--accent-color);
+    font-size: 0.9rem;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
 .gallery-open-comments:focus-visible,
 .gallery-comment-button:focus-visible,
 .gallery-comments-dialog textarea:focus-visible {

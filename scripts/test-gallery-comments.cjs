@@ -29,7 +29,7 @@ window.supabase = { createClient: () => ({
                 const s = window.__galleryMock;
                 s.reads.push(imageId);
                 if (s.failRead) return { error: { message: 'Network failure' } };
-                return { data: s.rows.filter(row => row.image_id === imageId).slice(start, end + 1), error: null };
+                return { data: s.rows.filter(row => imageId === undefined || row.image_id === imageId).slice(start, end + 1), error: null };
             },
         };
         return query;
@@ -107,6 +107,11 @@ async function main() {
         assert.equal(externalRequests.some(url => /supabase|turnstile/.test(url)), false);
         await page.keyboard.press('Escape');
         assert.equal(await page.getByRole('button', { name: 'ぞうへのコメント', exact: true }).evaluate(el => el === document.activeElement), true);
+        await page.getByRole('button', { name: '全コメントを見る', exact: true }).click();
+        assert.equal(await page.locator('#galleryCommentsUnavailable').isVisible(), true);
+        assert.equal(await page.locator('#galleryCommentForm').isVisible(), false);
+        assert.equal(externalRequests.some(url => /supabase|turnstile/.test(url)), false);
+        await close();
 
         configured = true;
         await page.reload();
@@ -175,6 +180,58 @@ async function main() {
         console.log('Mobile screenshot:', screenshot);
         await close();
 
+        // Read across image IDs, without signing in or showing a posting form.
+        await page.evaluate(() => {
+            window.__galleryMock.rows = Array.from({ length: 26 }, (_, i) => ({
+                id: String(i), image_id: i % 2 + 1, author_label: '匿名-test',
+                body: i === 0 ? '<img src=x onerror="window.__xss=true">' : '全画像のコメント ' + i,
+                created_at: new Date(Date.UTC(2026, 11, 6, 12, 0, 26 - i)).toISOString(),
+            }));
+            window.__galleryMock.rows.push({ id: 'unknown', image_id: 999, author_label: '匿名-test', body: '以前の画像へのコメント', created_at: new Date().toISOString() });
+        });
+        const signInsBeforeAll = await page.evaluate(() => window.__galleryMock.signIns);
+        const postsBeforeAll = await page.evaluate(() => window.__galleryMock.posts.length);
+        const allButton = page.getByRole('button', { name: '全コメントを見る', exact: true });
+        assert.equal(await allButton.evaluate(el => Boolean(el.closest('main')) && el.compareDocumentPosition(document.getElementById('galleryGrid')) === Node.DOCUMENT_POSITION_PRECEDING), true);
+        await allButton.click();
+        await page.waitForFunction(() => document.querySelectorAll('#galleryCommentsList li').length === 20);
+        assert.equal(await page.locator('#galleryCommentsTitle').textContent(), '全コメント');
+        assert.equal(await page.locator('#galleryCommentForm').isVisible(), false);
+        assert.equal(await page.locator('#galleryCommentsArtwork').isVisible(), false);
+        assert.equal(await page.getByRole('link', { name: 'ぞうの画像へ →', exact: true }).count(), 10);
+        assert.equal(await page.getByRole('link', { name: 'こねこの画像へ →', exact: true }).count(), 10);
+        assert.equal(await page.locator('#galleryCommentsList img').count(), 0);
+        assert.equal(await page.evaluate(() => window.__xss), undefined);
+        await page.evaluate(() => { window.__galleryMock.failRead = true; });
+        await page.getByRole('button', { name: 'もっと見る', exact: true }).click();
+        await page.waitForFunction(() => document.getElementById('galleryCommentsReadStatus').textContent.includes('読み込めません'));
+        assert.equal(await page.locator('#galleryCommentsList li').count(), 20);
+        await page.evaluate(() => { window.__galleryMock.failRead = false; });
+        await page.getByRole('button', { name: 'もっと見る', exact: true }).click();
+        await page.waitForFunction(() => document.querySelectorAll('#galleryCommentsList li').length === 27);
+        assert.equal(await page.locator('#galleryCommentsMore').isVisible(), false);
+        assert.equal(await page.locator('#galleryCommentsList').getByText('画像 #999（現在表示されていません）', { exact: true }).count(), 1);
+        assert.equal(await page.locator('#galleryCommentsDialog').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+        // Rebuilding the responsive grid must keep every image anchor usable.
+        await page.setViewportSize({ width: 1280, height: 900 });
+        assert.equal(await page.locator('#gallery-image-1').count(), 1);
+        if (process.env.GALLERY_TEST_SCREENSHOT) {
+            await page.locator('#galleryCommentsDialog').evaluate(el => { el.scrollTop = 0; });
+            await page.screenshot({ path: process.env.GALLERY_TEST_SCREENSHOT.replace(/\.png$/, '-all-desktop.png') });
+            await page.setViewportSize({ width: 375, height: 812 });
+            await page.screenshot({ path: process.env.GALLERY_TEST_SCREENSHOT.replace(/\.png$/, '-all-mobile.png') });
+        }
+        await page.getByRole('link', { name: 'ぞうの画像へ →', exact: true }).first().click();
+        await page.waitForFunction(() => !document.getElementById('galleryCommentsDialog').open && document.activeElement?.id === 'gallery-image-1');
+        assert.equal(new URL(page.url()).hash, '#gallery-image-1');
+        assert.equal(await page.locator('#gallery-image-1').evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().top < window.innerHeight), true);
+        assert.equal(await page.evaluate(() => window.__galleryMock.signIns), signInsBeforeAll);
+        assert.equal(await page.evaluate(() => window.__galleryMock.posts.length), postsBeforeAll);
+        await open('こねこ');
+        await waitRead();
+        assert.equal(await input.inputValue(), '再投稿の内容');
+        await close();
+
         captcha = true;
         await page.reload();
         await open('ぞう');
@@ -188,6 +245,7 @@ async function main() {
         assert.equal(await page.locator('#galleryCommentCaptcha').textContent(), '');
         assert.deepEqual(errors, []);
         console.log('PASS: catalog IDs, unconfigured state, image isolation, drafts, safe text, anonymous posting, Unicode limit, error recovery, pagination, mobile layout, CAPTCHA and focus.');
+        console.log('PASS: bottom all-comments button, cross-image reads, safe image links, pagination retry, missing images, responsive anchors, jump/focus and read-only browsing.');
         console.log('Supabase is mocked; live database permissions and SQL execution still require a configured project.');
     } finally {
         if (browser) await browser.close();

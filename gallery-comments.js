@@ -129,6 +129,29 @@
         // User text is never interpreted as HTML or rendered as external links.
         text.textContent = comment.body;
         header.append(author, time);
+        if (!activeItem) {
+            const targetId = `gallery-image-${comment.image_id}`;
+            const card = byId(targetId);
+            const artwork = document.createElement(card ? 'a' : 'span');
+            artwork.className = 'gallery-comment-image-link';
+            artwork.textContent = card ? `${card.dataset.title}の画像へ →` : `画像 #${comment.image_id}（現在表示されていません）`;
+            if (card) {
+                artwork.href = `#${targetId}`;
+                artwork.addEventListener('click', event => {
+                    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                    dialog.close();
+                    // Closing a modal restores focus to its opener first; move it afterwards.
+                    requestAnimationFrame(() => {
+                        const target = byId(targetId);
+                        if (target) {
+                            target.focus({ preventScroll: true });
+                            target.scrollIntoView({ block: 'start' });
+                        }
+                    });
+                });
+            }
+            row.append(artwork);
+        }
         row.append(header, text);
         return row;
     }
@@ -143,9 +166,10 @@
         try {
             const client = await getClient();
             const start = append ? offset : 0;
-            const { data, error } = await client.from('gallery_comments')
-                .select('id, image_id, author_label, body, created_at')
-                .eq('image_id', item.id)
+            let query = client.from('gallery_comments')
+                .select('id, image_id, author_label, body, created_at');
+            if (item) query = query.eq('image_id', item.id);
+            const { data, error } = await query
                 .order('created_at', { ascending: false })
                 .order('id', { ascending: false })
                 .range(start, start + pageSize);
@@ -168,30 +192,36 @@
         }
     }
 
-    window.addEventListener('gallery:comments', async event => {
+    async function openComments(item = null) {
         if (activeItem) drafts.set(activeItem.id, body.value);
         removeCaptcha();
-        const item = event.detail;
         activeItem = item;
         ++readVersion;
         reading = false;
         offset = 0;
-        byId('galleryCommentsTitle').textContent = `${item.title}へのコメント`;
-        byId('galleryCommentsImage').src = item.image;
-        byId('galleryCommentsImage').alt = item.title;
-        byId('galleryCommentsDescription').textContent = item.description;
+        byId('galleryCommentsTitle').textContent = item ? `${item.title}へのコメント` : '全コメント';
+        byId('galleryCommentsArtwork').hidden = !item;
+        byId('galleryCommentsPostingNote').hidden = !item;
+        byId('galleryCommentsAllHelp').hidden = Boolean(item);
+        if (item) {
+            byId('galleryCommentsImage').src = item.image;
+            byId('galleryCommentsImage').alt = item.title;
+            byId('galleryCommentsDescription').textContent = item.description;
+        }
+        list.setAttribute('aria-label', item ? 'この絵のコメント' : 'すべての画像のコメント');
         byId('galleryCommentsUnavailable').hidden = configured;
-        form.hidden = !configured;
+        form.hidden = !configured || !item;
         refresh.hidden = !configured;
         more.hidden = true;
         status.textContent = '';
         readStatus.textContent = '';
         list.replaceChildren();
-        body.value = drafts.get(item.id) || '';
+        body.value = item ? drafts.get(item.id) || '' : '';
         updateControls();
         if (!dialog.open) dialog.showModal();
         if (!configured) return;
         void loadComments();
+        if (!item) return;
         try {
             await prepareCaptcha(item);
         } catch {
@@ -199,7 +229,10 @@
                 status.textContent = '投稿前の確認を読み込めませんでした。コメント欄を開き直してください。';
             }
         }
-    });
+    }
+
+    window.addEventListener('gallery:comments', event => { void openComments(event.detail); });
+    byId('galleryAllComments').addEventListener('click', () => { void openComments(); });
 
     function postError(error) {
         const message = error.message || '';
